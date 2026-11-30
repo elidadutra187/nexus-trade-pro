@@ -3,10 +3,7 @@
 NEXUS TRADE PRO - Modulo de Integracao com Corretoras
 Somente simulacao local. Integracao de corretora real desabilitada.
 
-Para usar MetaTrader 5:
-1. Instale: pip install MetaTrader5
-2. Baixe o MetaTrader 5 da sua corretora
-3. Configure as credenciais no .env
+O adaptador MT5 legado permanece somente como stub desabilitado.
 """
 
 import os
