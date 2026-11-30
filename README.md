@@ -24,7 +24,7 @@ This repository is part of the `φ` portfolio by [Élida Dutra](https://github.c
 
 Nexus Trade Pro is an intelligent trading bot that combines technical analysis with machine learning to generate trading signals for Brazilian stocks. Built on FastMCP (Model Context Protocol), it provides a professional dashboard with real-time quotes, sentiment analysis, and automated trading capabilities.
 
-The system uses an ensemble of 5 optimization algorithms (Genetic Algorithm, Simulated Annealing, Particle Swarm Optimization, Trend Following, and Mean Reversion) to continuously learn and adapt to market conditions. After training on 1,848 simulated trades, it achieved a **60.1% win rate**, **2.28 profit factor**, and **5.18 Sharpe ratio**.
+This is an experimental research prototype. Training scripts include synthetic random outcomes; their statistics are not a validated historical backtest or evidence of trading profitability. The checked-in broker supports local PAPER simulation only. Live execution is disabled, including direct MT5 adapter calls and the `--live` CLI option.
 
 ## Stack
 
@@ -49,7 +49,7 @@ The system uses an ensemble of 5 optimization algorithms (Genetic Algorithm, Sim
 
 ```bash
 # Clone the repository
-git clone https://github.com/elidadutra/nexus-trade-pro.git
+git clone https://github.com/elidadutra187/nexus-trade-pro.git
 cd nexus-trade-pro
 
 # Create virtual environment
@@ -138,26 +138,46 @@ graph TD
 - **Algorithmic Trading:** Automated signal generation for Brazilian stocks
 - **Market Research:** Technical analysis with multiple timeframes
 - **Risk Management:** Position sizing and drawdown control
-- **Strategy Backtesting:** Paper trading with realistic simulation
+- **Strategy experiments:** Simplified local paper trading; execution realism is not established
 - **Learning:** Understanding ML-based trading systems
 
-## Performance Metrics
+## Simulation boundaries and reproducibility
 
-After TURBO training v3.0 (1,848 trades):
+`TRADING_MODE=PAPER` is the only accepted broker mode. REAL, DEMO and unknown
+values fail closed. There is no environment flag that enables live orders in
+this version. The legacy MT5 class remains as a disabled compatibility stub.
 
-| Metric | Value |
-|--------|-------|
-| Win Rate | 60.1% |
-| Profit Factor | 2.28 |
-| Sharpe Ratio | 5.18 |
-| Max Drawdown | < 15% |
+The local broker is long-only: buys reserve cash, partial sales settle only the
+requested quantity from the first open lot, and closing uses the lot's current
+simulation price. Equity includes remaining marked positions. Shorting,
+financing, corporate actions, fees, taxes, slippage and exchange matching are
+not modeled. Old logs produced with the earlier double-counted sale proceeds
+must not be compared to the corrected accounting.
 
-**Optimized Weights:**
-- Stochastic: 2.66 (dominant)
-- ADX: 2.45 (very high)
-- Volume: 2.05 (high)
-- MACD: 1.19 (moderate)
-- RSI: 0.06 (eliminated)
+`training/train_bot.py` uses random synthetic volatility, noise and an assumed
+accuracy bonus. Other training variants also need their individual data lineage
+reviewed. Previously displayed win rate, profit factor and Sharpe figures were
+removed because no reproducible, point-in-time historical dataset and independent
+out-of-sample evaluation establish them. Live quotes in a forward simulation do
+not validate an old training result. Provider timestamps, missing candles,
+survivorship bias, splits/dividends and look-ahead leakage remain research tasks.
+
+The risk manager is an experimental heuristic, not a certified control over
+cash, broker lots, live positions or settlement. No production broker connection
+or order was used during the safety tests. Before any future live integration,
+redesign order authorization, broker volume units, reconciliation and emergency
+controls and validate them in an isolated provider sandbox.
+
+Run the offline boundary and accounting tests:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+These tests cover simulation defaults, invalid modes, blocked MT5 calls, partial
+settlement and invalid orders. They do not certify the prediction model or all
+legacy training tools. Market-data and research API calls may incur provider
+usage; do not launch long-running scans merely to run this test suite.
 
 ## Roadmap
 

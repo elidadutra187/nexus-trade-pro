@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 NEXUS TRADE PRO - Modulo de Integracao com Corretoras
-Suporta: MetaTrader 5, BTG Pactual (futuro)
+Somente simulacao local. Integracao de corretora real desabilitada.
 
-Para usar MetaTrader 5:
-1. Instale: pip install MetaTrader5
-2. Baixe o MetaTrader 5 da sua corretora
-3. Configure as credenciais no .env
+O adaptador MT5 legado permanece somente como stub desabilitado.
 """
 
 import os
+import math
 from datetime import datetime
 from dotenv import load_dotenv
 from abc import ABC, abstractmethod
@@ -18,7 +16,9 @@ from abc import ABC, abstractmethod
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 # Configuracoes do .env
-TRADING_MODE = os.getenv("TRADING_MODE", "PAPER")  # PAPER ou REAL
+TRADING_MODE = os.getenv("TRADING_MODE", "PAPER").strip().upper()
+if TRADING_MODE != "PAPER":
+    raise ValueError("Only PAPER simulation is supported; live execution is disabled")
 BROKER_NAME = os.getenv("BROKER_NAME", "MT5")
 MAX_ORDER_VALUE = float(os.getenv("MAX_ORDER_VALUE", 1000))
 DAILY_LOSS_LIMIT = float(os.getenv("DAILY_LOSS_LIMIT", 500))
@@ -60,7 +60,7 @@ class BrokerInterface(ABC):
 
 
 class PaperBroker(BrokerInterface):
-    """Corretora simulada para testes"""
+    """Local long-only simulation; no execution venue or financing model."""
 
     def __init__(self):
         self.connected = False
@@ -68,349 +68,118 @@ class PaperBroker(BrokerInterface):
         self.positions = []
         self.orders = []
         self.daily_pnl = 0.0
+        self.next_id = 1
 
-    def connect(self) -> bool:
+    def connect(self):
         self.connected = True
         return True
 
-    def disconnect(self) -> bool:
+    def disconnect(self):
         self.connected = False
         return True
 
-    def get_balance(self) -> dict:
-        return {
-            "balance": self.balance,
-            "equity": self.balance + sum(p.get("pnl", 0) for p in self.positions),
-            "margin_free": self.balance * 0.8,
-            "daily_pnl": self.daily_pnl,
-            "mode": "PAPER"
-        }
+    @staticmethod
+    def _valid(symbol, quantity, price):
+        return (isinstance(symbol, str) and bool(symbol.strip())
+                and type(quantity) is int and quantity > 0
+                and type(price) in (int, float) and math.isfinite(price) and price > 0)
 
-    def get_positions(self) -> list:
-        return self.positions
+    def get_balance(self):
+        market_value = sum(p['current_price'] * p['quantity'] for p in self.positions)
+        return {'balance': self.balance, 'equity': self.balance + market_value,
+                'margin_free': self.balance, 'daily_pnl': self.daily_pnl, 'mode': 'PAPER'}
 
-    def buy(self, symbol: str, quantity: int, price: float = 0, stop_loss: float = 0, take_profit: float = 0) -> dict:
+    def get_positions(self):
+        return [dict(p) for p in self.positions]
+
+    def buy(self, symbol, quantity, price=0, stop_loss=0, take_profit=0):
         if not self.connected:
-            return {"error": "Nao conectado"}
+            return {'error': 'Nao conectado'}
+        if not self._valid(symbol, quantity, price):
+            return {'error': 'Invalid simulated order'}
+        value = price * quantity
+        if not math.isfinite(value) or value > MAX_ORDER_VALUE or value > self.balance:
+            return {'error': 'Order exceeds available cash or configured limit'}
+        for stop in (stop_loss, take_profit):
+            if type(stop) not in (int, float) or not math.isfinite(stop) or stop < 0:
+                return {'error': 'Invalid stop value'}
+        order = {'id': self.next_id, 'symbol': symbol, 'type': 'BUY',
+                 'quantity': quantity, 'price': price, 'value': value,
+                 'stop_loss': stop_loss or price * (1 - STOP_LOSS_PERCENT / 100),
+                 'take_profit': take_profit or price * (1 + TAKE_PROFIT_PERCENT / 100),
+                 'status': 'SIMULATED', 'mode': 'PAPER',
+                 'timestamp': datetime.now().isoformat()}
+        self.next_id += 1
+        self.orders.append(dict(order))
+        self.balance -= value
+        self.positions.append({'id': order['id'], 'symbol': symbol, 'type': 'BUY',
+            'quantity': quantity, 'entry_price': price, 'current_price': price,
+            'stop_loss': order['stop_loss'], 'take_profit': order['take_profit'],
+            'pnl': 0, 'pnl_percent': 0})
+        return {'success': True, 'order': dict(order)}
 
-        order_value = price * quantity
-        if order_value > MAX_ORDER_VALUE:
-            return {"error": f"Valor excede limite de R$ {MAX_ORDER_VALUE}"}
+    def _settle(self, position, quantity, price):
+        pnl = (price - position['entry_price']) * quantity
+        self.balance += price * quantity
+        self.daily_pnl += pnl
+        position['quantity'] -= quantity
+        if position['quantity'] == 0:
+            self.positions.remove(position)
+        order = {'id': self.next_id, 'symbol': position['symbol'], 'type': 'SELL',
+                 'quantity': quantity, 'price': price, 'pnl': pnl,
+                 'status': 'SIMULATED', 'mode': 'PAPER'}
+        self.next_id += 1
+        self.orders.append(dict(order))
+        return {'success': True, 'order': order}
 
-        if order_value > self.balance:
-            return {"error": "Saldo insuficiente"}
-
-        order = {
-            "id": len(self.orders) + 1,
-            "symbol": symbol,
-            "type": "BUY",
-            "quantity": quantity,
-            "price": price,
-            "stop_loss": stop_loss or price * (1 - STOP_LOSS_PERCENT/100),
-            "take_profit": take_profit or price * (1 + TAKE_PROFIT_PERCENT/100),
-            "value": order_value,
-            "status": "FILLED",
-            "timestamp": datetime.now().isoformat(),
-            "mode": "PAPER"
-        }
-
-        self.orders.append(order)
-        self.balance -= order_value
-
-        position = {
-            "id": order["id"],
-            "symbol": symbol,
-            "type": "BUY",
-            "quantity": quantity,
-            "entry_price": price,
-            "current_price": price,
-            "stop_loss": order["stop_loss"],
-            "take_profit": order["take_profit"],
-            "pnl": 0,
-            "pnl_percent": 0
-        }
-        self.positions.append(position)
-
-        return {"success": True, "order": order}
-
-    def sell(self, symbol: str, quantity: int, price: float = 0, stop_loss: float = 0, take_profit: float = 0) -> dict:
+    def sell(self, symbol, quantity, price=0, stop_loss=0, take_profit=0):
         if not self.connected:
-            return {"error": "Nao conectado"}
+            return {'error': 'Nao conectado'}
+        if not self._valid(symbol, quantity, price):
+            return {'error': 'Invalid simulated order'}
+        position = next((p for p in self.positions if p['symbol'] == symbol), None)
+        if position is None or quantity > position['quantity']:
+            return {'error': 'Insufficient quantity in first open lot; shorts unsupported'}
+        return self._settle(position, quantity, price)
 
-        # Verificar se tem posicao para vender
-        position = next((p for p in self.positions if p["symbol"] == symbol and p["type"] == "BUY"), None)
-
-        if position:
-            # Fechar posicao existente
-            pnl = (price - position["entry_price"]) * position["quantity"]
-            self.balance += (price * position["quantity"]) + pnl
-            self.daily_pnl += pnl
-            self.positions.remove(position)
-
-            return {
-                "success": True,
-                "order": {
-                    "id": len(self.orders) + 1,
-                    "symbol": symbol,
-                    "type": "SELL",
-                    "quantity": quantity,
-                    "price": price,
-                    "pnl": pnl,
-                    "status": "FILLED",
-                    "mode": "PAPER"
-                }
-            }
-        else:
-            # Abrir posicao vendida (short)
-            order = {
-                "id": len(self.orders) + 1,
-                "symbol": symbol,
-                "type": "SELL",
-                "quantity": quantity,
-                "price": price,
-                "stop_loss": stop_loss or price * (1 + STOP_LOSS_PERCENT/100),
-                "take_profit": take_profit or price * (1 - TAKE_PROFIT_PERCENT/100),
-                "status": "FILLED",
-                "mode": "PAPER"
-            }
-            self.orders.append(order)
-            return {"success": True, "order": order}
-
-    def close_position(self, position_id: int) -> dict:
-        position = next((p for p in self.positions if p["id"] == position_id), None)
-        if position:
-            self.positions.remove(position)
-            return {"success": True, "closed": position}
-        return {"error": "Posicao nao encontrada"}
+    def close_position(self, position_id):
+        if not self.connected:
+            return {'error': 'Nao conectado'}
+        position = next((p for p in self.positions if p['id'] == position_id), None)
+        if position is None:
+            return {'error': 'Posicao nao encontrada'}
+        if not self._valid(position['symbol'], position['quantity'], position['current_price']):
+            return {'error': 'Invalid current simulation price'}
+        return self._settle(position, position['quantity'], position['current_price'])
 
 
 class MetaTrader5Broker(BrokerInterface):
-    """Integracao com MetaTrader 5"""
+    """Disabled compatibility stub. No MT5 import, login or order submission."""
 
-    def __init__(self):
-        self.mt5 = None
-        self.connected = False
-        self.account = os.getenv("MT5_ACCOUNT", "")
-        self.password = os.getenv("MT5_PASSWORD", "")
-        self.server = os.getenv("MT5_SERVER", "")
+    def connect(self):
+        return False
 
-    def connect(self) -> bool:
-        try:
-            import MetaTrader5 as mt5
-            self.mt5 = mt5
-
-            if not mt5.initialize():
-                return False
-
-            if self.account and self.password and self.server:
-                authorized = mt5.login(
-                    login=int(self.account),
-                    password=self.password,
-                    server=self.server
-                )
-                if not authorized:
-                    return False
-
-            self.connected = True
-            return True
-        except ImportError:
-            print("MetaTrader5 nao instalado. Execute: pip install MetaTrader5")
-            return False
-        except Exception as e:
-            print(f"Erro ao conectar MT5: {e}")
-            return False
-
-    def disconnect(self) -> bool:
-        if self.mt5:
-            self.mt5.shutdown()
-        self.connected = False
+    def disconnect(self):
         return True
 
-    def get_balance(self) -> dict:
-        if not self.connected:
-            return {"error": "Nao conectado"}
+    def get_balance(self):
+        return {'error': 'Live broker integration is disabled'}
 
-        account_info = self.mt5.account_info()
-        if account_info:
-            return {
-                "balance": account_info.balance,
-                "equity": account_info.equity,
-                "margin_free": account_info.margin_free,
-                "profit": account_info.profit,
-                "mode": "REAL" if TRADING_MODE == "REAL" else "DEMO"
-            }
-        return {"error": "Falha ao obter saldo"}
-
-    def get_positions(self) -> list:
-        if not self.connected:
-            return []
-
-        positions = self.mt5.positions_get()
-        if positions:
-            return [{
-                "id": p.ticket,
-                "symbol": p.symbol,
-                "type": "BUY" if p.type == 0 else "SELL",
-                "quantity": p.volume,
-                "entry_price": p.price_open,
-                "current_price": p.price_current,
-                "stop_loss": p.sl,
-                "take_profit": p.tp,
-                "pnl": p.profit
-            } for p in positions]
+    def get_positions(self):
         return []
 
-    def buy(self, symbol: str, quantity: int, price: float = 0, stop_loss: float = 0, take_profit: float = 0) -> dict:
-        if not self.connected:
-            return {"error": "Nao conectado"}
+    def buy(self, *args, **kwargs):
+        return {'error': 'Live broker integration is disabled'}
 
-        if TRADING_MODE != "REAL":
-            return {"error": "Modo REAL nao ativado. Configure TRADING_MODE=REAL no .env"}
+    def sell(self, *args, **kwargs):
+        return {'error': 'Live broker integration is disabled'}
 
-        # Obter preco atual se nao informado
-        if price == 0:
-            tick = self.mt5.symbol_info_tick(symbol)
-            if tick:
-                price = tick.ask
-            else:
-                return {"error": f"Simbolo {symbol} nao encontrado"}
-
-        # Verificar limite de valor
-        order_value = price * quantity
-        if order_value > MAX_ORDER_VALUE:
-            return {"error": f"Valor R$ {order_value:.2f} excede limite de R$ {MAX_ORDER_VALUE}"}
-
-        # Calcular SL/TP
-        sl = stop_loss or round(price * (1 - STOP_LOSS_PERCENT/100), 2)
-        tp = take_profit or round(price * (1 + TAKE_PROFIT_PERCENT/100), 2)
-
-        # Criar ordem
-        request = {
-            "action": self.mt5.TRADE_ACTION_DEAL,
-            "symbol": symbol,
-            "volume": float(quantity),
-            "type": self.mt5.ORDER_TYPE_BUY,
-            "price": price,
-            "sl": sl,
-            "tp": tp,
-            "deviation": 20,
-            "magic": 123456,
-            "comment": "NexusTradePro",
-            "type_time": self.mt5.ORDER_TIME_GTC,
-            "type_filling": self.mt5.ORDER_FILLING_IOC,
-        }
-
-        result = self.mt5.order_send(request)
-
-        if result.retcode == self.mt5.TRADE_RETCODE_DONE:
-            return {
-                "success": True,
-                "order": {
-                    "id": result.order,
-                    "symbol": symbol,
-                    "type": "BUY",
-                    "quantity": quantity,
-                    "price": result.price,
-                    "stop_loss": sl,
-                    "take_profit": tp,
-                    "status": "FILLED",
-                    "mode": "REAL"
-                }
-            }
-        else:
-            return {"error": f"Ordem rejeitada: {result.comment}"}
-
-    def sell(self, symbol: str, quantity: int, price: float = 0, stop_loss: float = 0, take_profit: float = 0) -> dict:
-        if not self.connected:
-            return {"error": "Nao conectado"}
-
-        if TRADING_MODE != "REAL":
-            return {"error": "Modo REAL nao ativado"}
-
-        if price == 0:
-            tick = self.mt5.symbol_info_tick(symbol)
-            if tick:
-                price = tick.bid
-            else:
-                return {"error": f"Simbolo {symbol} nao encontrado"}
-
-        sl = stop_loss or round(price * (1 + STOP_LOSS_PERCENT/100), 2)
-        tp = take_profit or round(price * (1 - TAKE_PROFIT_PERCENT/100), 2)
-
-        request = {
-            "action": self.mt5.TRADE_ACTION_DEAL,
-            "symbol": symbol,
-            "volume": float(quantity),
-            "type": self.mt5.ORDER_TYPE_SELL,
-            "price": price,
-            "sl": sl,
-            "tp": tp,
-            "deviation": 20,
-            "magic": 123456,
-            "comment": "NexusTradePro",
-            "type_time": self.mt5.ORDER_TIME_GTC,
-            "type_filling": self.mt5.ORDER_FILLING_IOC,
-        }
-
-        result = self.mt5.order_send(request)
-
-        if result.retcode == self.mt5.TRADE_RETCODE_DONE:
-            return {
-                "success": True,
-                "order": {
-                    "id": result.order,
-                    "symbol": symbol,
-                    "type": "SELL",
-                    "quantity": quantity,
-                    "price": result.price,
-                    "stop_loss": sl,
-                    "take_profit": tp,
-                    "status": "FILLED",
-                    "mode": "REAL"
-                }
-            }
-        else:
-            return {"error": f"Ordem rejeitada: {result.comment}"}
-
-    def close_position(self, position_id: int) -> dict:
-        if not self.connected:
-            return {"error": "Nao conectado"}
-
-        positions = self.mt5.positions_get(ticket=position_id)
-        if not positions:
-            return {"error": "Posicao nao encontrada"}
-
-        position = positions[0]
-
-        # Ordem contraria para fechar
-        request = {
-            "action": self.mt5.TRADE_ACTION_DEAL,
-            "symbol": position.symbol,
-            "volume": position.volume,
-            "type": self.mt5.ORDER_TYPE_SELL if position.type == 0 else self.mt5.ORDER_TYPE_BUY,
-            "position": position_id,
-            "deviation": 20,
-            "magic": 123456,
-            "comment": "NexusTradePro Close",
-        }
-
-        result = self.mt5.order_send(request)
-
-        if result.retcode == self.mt5.TRADE_RETCODE_DONE:
-            return {"success": True, "closed": position_id, "pnl": position.profit}
-        else:
-            return {"error": f"Falha ao fechar: {result.comment}"}
+    def close_position(self, *args, **kwargs):
+        return {'error': 'Live broker integration is disabled'}
 
 
 def get_broker() -> BrokerInterface:
-    """Factory para obter a corretora correta"""
-    if TRADING_MODE == "PAPER":
-        return PaperBroker()
-    elif BROKER_NAME == "MT5":
-        return MetaTrader5Broker()
-    else:
-        # Fallback para paper
-        return PaperBroker()
+    return PaperBroker()
 
 
 # Instancia global
