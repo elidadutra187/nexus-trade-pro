@@ -42,3 +42,10 @@ trained_weights.js
 *.pem
 *.key
 secrets/
+
+# Local credentials and generated developer files
+.env.*
+!.env.example
+!.env.*.example
+credentials/
+.pytest_cache/
