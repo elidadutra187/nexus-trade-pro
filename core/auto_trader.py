@@ -13,7 +13,7 @@ Executa ciclos de:
 
 Uso:
     python auto_trader.py              # Modo simulacao (forward test)
-    python auto_trader.py --live       # Modo real (quando estiver pronto)
+    python auto_trader.py --live       # Recusado: execucao real desabilitada
 """
 
 import os
@@ -486,8 +486,10 @@ class AutoTrader:
     """Sistema de trading automatico"""
 
     def __init__(self, config: dict, mode: str = "forward_test"):
+        if mode != "forward_test":
+            raise ValueError("Only forward_test simulation is supported")
         self.config = config
-        self.mode = mode  # forward_test ou live
+        self.mode = mode
         self.logger = ForwardTestLogger(config["log_file"])
         self.running = False
         self.capital = config["initial_capital"]
@@ -880,6 +882,9 @@ class AutoTrader:
 
 async def main():
     """Funcao principal"""
+
+    if "--live" in sys.argv:
+        raise ValueError("Live execution is disabled; use local simulation")
 
     # Verificar dependencias
     try:
